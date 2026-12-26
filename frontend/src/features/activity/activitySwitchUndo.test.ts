@@ -445,3 +445,116 @@ it.each(['Work', 'unspecified'])('offers a type-only correction for synced Quick
   await expect(repository.undoSwitch(offers[0].operationId)).rejects.toThrow('Undo is no longer available')
   expect(writes).toHaveLength(2)
 })
+
+// The server names the operation that owns each piece of time, so a type it
+// resolved while saving can be told apart from a later correction.
+// Delivery is serialized across tabs, as the browser's storage lock does.
+let queue = Promise.resolve<unknown>(undefined)
+const locked = <T,>(work: () => Promise<T>) => {
+  const run = queue.then(work, work)
+  queue = run.catch(() => {})
+  return run
+}
+async function resolvedSwitch(selection: { path?: string; name?: string }, later?: 'type' | 'name') {
+  const resolved = selection.path ? { ...type, id: 9, name: selection.path } : { ...type, name: 'unspecified' }
+  const other = { ...type, id: 5, name: 'Meals' }
+  const writes: Record<string, unknown>[] = []
+  let server: ActivitySnapshot = { ...initial, records: [a, b], provenance: { 1: 'baseline:1', 2: 'baseline:2' } }
+  let online = false
+  vi.stubGlobal('fetch', vi.fn(async (_path: string, init?: RequestInit) => {
+    if (!init?.method) return Response.json(server)
+    if (!online) throw new Error('Offline')
+    const body = JSON.parse(String(init.body))
+    writes.push(body)
+    if (body.kind === 'undo_switch') server = { ...initial, cursor: 9 }
+    else {
+      const at = body.effective.at
+      const current = { ...b, id: 30, note: null, start_at: at, name: later === 'name' ? 'Renamed elsewhere' : body.name ?? null,
+        task_type_id: later === 'type' ? 5 : resolved.id, task_type: later === 'type' ? other : resolved }
+      server = { ...initial, cursor: 4, current, records: [a, { ...b, end_at: at }, current], task_types: [type, resolved, other],
+        provenance: { 1: 'baseline:1', 2: 'baseline:2', 30: body.operation_id }, coverage: [
+          { start: a.start_at, end: a.end_at, record_id: 1, order: ['', '', 0, 'baseline:1'] },
+          { start: b.start_at, end: at, record_id: 2, order: ['', '', 0, 'baseline:2'] },
+          { start: at, end: null, record_id: 30, order: [body.action_at, body.device_id, body.sequence, later ? 'later-edit' : body.operation_id] },
+        ] }
+    }
+    return Response.json({ ...server, acknowledgement: { operation_id: body.operation_id, outcome: 'applied' } })
+  }))
+  const repository = new ActivityRepository(localStorage, locked)
+  const offers: ActivitySwitchUndo[] = []
+  repository.subscribeSwitch(offer => offers.push(offer))
+  await repository.refresh()
+  expect(await repository.command('switch', undefined, selection.name, false, selection.path ? { task_type_path: selection.path } : undefined)).toBe(true)
+  await repository.refresh()
+  return { repository, writes, offers, connect: () => { online = true }, edit: (change: Partial<ActivitySnapshot>) => { server = { ...server, ...change } }, saved: () => server }
+}
+
+it.each([[{ name: 'Write checklist' }, 1], [{ path: 'Admin/Checklists' }, 9]] as const)(
+  'undoes a switch after the server resolves its Task Type (%j)', async (selection, id) => {
+    const { repository, writes, offers, connect } = await resolvedSwitch(selection)
+    connect()
+    await repository.refresh()
+    expect(repository.state.snapshot?.current?.task_type_id).toBe(id)
+    await repository.undoSwitch(offers[0].operationId)
+    await repository.refresh()
+    expect(writes.map(write => write.kind)).toEqual(['switch', 'undo_switch'])
+    expect(writes[1].undo_operation_id).toBe(offers[0].operationId)
+    expect(repository.state.snapshot?.current).toEqual(b)
+  })
+
+it('undoes a resolved switch delivered by another tab', async () => {
+  const { repository, writes, offers, connect } = await resolvedSwitch({ name: 'Write checklist' })
+  connect()
+  await new ActivityRepository(localStorage, locked).refresh()
+  await repository.undoSwitch(offers[0].operationId)
+  await repository.refresh()
+  expect(writes.map(write => write.kind)).toEqual(['switch', 'undo_switch'])
+})
+
+it('undoes the latest of two unsynced switches after both types resolve', async () => {
+  const { repository, writes, offers } = await resolvedSwitch({ name: 'First' })
+  expect(await repository.command('switch', undefined, 'Second')).toBe(true)
+  await repository.refresh()
+  const pending = JSON.parse(localStorage.getItem(localStorage.key(0)!)!).outbox
+  const at = pending.map((c: { effective: { at: string } }) => c.effective.at)
+  const unspecified = { ...type, name: 'unspecified' }
+  const first = { ...b, id: 30, note: null, name: 'First', task_type: unspecified, start_at: at[0], end_at: at[1] }
+  const second = { ...first, id: 31, name: 'Second', start_at: at[1], end_at: null }
+  vi.stubGlobal('fetch', vi.fn(async (_path: string, init?: RequestInit) => {
+    const snapshot = { ...initial, cursor: 5, current: second, records: [a, { ...b, end_at: at[0] }, first, second],
+      provenance: { 2: 'baseline:2', 30: pending[0].operation_id, 31: pending[1].operation_id },
+      coverage: [
+        { start: b.start_at, end: at[0], record_id: 2, order: ['', '', 0, 'baseline:2'] },
+        ...[first, second].map((row, i) => ({ start: row.start_at, end: row.end_at, record_id: row.id,
+          order: [pending[i].action_at, pending[i].device_id, pending[i].sequence, pending[i].operation_id] })),
+      ] }
+    if (!init?.method) return Response.json(snapshot)
+    const body = JSON.parse(String(init.body))
+    writes.push(body)
+    return Response.json({ ...snapshot, acknowledgement: { operation_id: body.operation_id, outcome: 'applied' } })
+  }))
+  await repository.refresh()
+  await expect(repository.undoSwitch(offers[0].operationId)).rejects.toThrow('no longer available')
+  await repository.undoSwitch(offers[1].operationId)
+  await repository.refresh()
+  expect(writes.at(-1)).toMatchObject({ kind: 'undo_switch', undo_operation_id: offers[1].operationId })
+})
+
+it.each(['type', 'name'] as const)('refuses Undo when a later %s correction is already in the acknowledgement', async later => {
+  const { repository, writes, offers, connect } = await resolvedSwitch({ name: 'Write checklist' }, later)
+  connect()
+  await repository.refresh()
+  await expect(repository.undoSwitch(offers[0].operationId)).rejects.toThrow('no longer available')
+  expect(writes.map(write => write.kind)).toEqual(['switch'])
+})
+
+it('refuses Undo when the resolved Task Type changes afterwards', async () => {
+  const { repository, offers, connect, edit, saved } = await resolvedSwitch({ path: 'Admin/Checklists' })
+  connect()
+  await repository.refresh()
+  const current = { ...saved().current!, task_type_id: 5 }
+  edit({ cursor: 6, current, records: [...saved().records.slice(0, -1), current] })
+  await repository.refresh()
+  await expect(repository.undoSwitch(offers[0].operationId)).rejects.toThrow('no longer available')
+  expect(repository.state.snapshot?.current?.task_type_id).toBe(5)
+})

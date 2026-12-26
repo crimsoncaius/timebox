@@ -105,11 +105,24 @@ function quickScope(snapshot: ActivitySnapshot, result: QuickInterpretation) {
     snapshot.coverage?.filter(piece => !piece.end || instant(piece.end) > start),
   ])
 }
+const unresolvedType = 0
 function switchScope(snapshot: ActivitySnapshot, { start, end }: SwitchRestore) {
   return JSON.stringify(affectedRecords(snapshot, start, end).map(r => [
     snapshot.provenance?.[r.id] ?? `baseline:${r.id}`, Date.parse(r.start_at), r.end_at ? Date.parse(r.end_at) : null,
     r.task_type_id, r.task_id ?? null, r.planned_block_id ?? null, r.name ?? null, r.note ?? null,
   ]))
+}
+// A Block Name or new path has no Task Type ID until the server saves it. Take
+// the resolved ID only while that same operation still owns the time, so a
+// later correction keeps failing the exact comparison.
+function settleTypes(undo: { fingerprint: string }, confirmed: ActivitySnapshot | null) {
+  const rows: unknown[][] = JSON.parse(undo.fingerprint)
+  for (const row of rows) {
+    if (row[3] !== unresolvedType) continue
+    const saved = confirmed?.records.find(r => confirmed.provenance?.[r.id] === row[0])
+    if (saved && confirmed?.coverage?.find(piece => piece.record_id === saved.id)?.order[3] === row[0]) row[3] = saved.task_type_id
+  }
+  undo.fingerprint = JSON.stringify(rows)
 }
 export interface CheckInPreferences { enabled: boolean; thresholdMinutes: number }
 interface Journal {
@@ -274,7 +287,7 @@ export class ActivityRepository {
         name = inherit?.name, note = inherit?.note } = command
       const type = snapshot.task_types?.find(t => t.id === typeId)
         ?? (inherit?.task_type_id === typeId ? inherit?.task_type : undefined)
-        ?? { id: typeId ?? 0, name: 'unspecified', created_at: at, updated_at: at }
+        ?? { id: typeId ?? unresolvedType, name: 'unspecified', created_at: at, updated_at: at }
       const row: ActualBlock | null = ['stop', 'delete'].includes(command.kind) ? null : {
         ...target, id: command.kind === 'edit' ? target?.id ?? command.target_id! : -command.sequence,
         task_type_id: type.id, task_type: type, task_id: taskId ?? null,
@@ -311,6 +324,7 @@ export class ActivityRepository {
     return { ...snapshot, records, current: records.find(r => r.end_at === null) ?? null }
   }
   private publish(error: string | null = null, busy = false) {
+    if (this.switchUndo) settleTypes(this.switchUndo, this.journal.snapshot)
     this.state = { snapshot: this.project(), pending: this.journal.outbox.length > 0 || !!this.journal.planNow || !!this.journal.planUndoPending, error, busy, offline: this.offline, feedback: this.feedback }
     this.listeners.forEach(listener => listener())
   }
@@ -646,6 +660,7 @@ export class ActivityRepository {
     if ((Array.isArray(rejected) ? rejected : [rejected]).some(item => item?.operation_id === requestId)) throw new Error('This change could not sync. Check Day before trying again.')
     if (this.journal.snapshot?.operation_outcomes?.[requestId]?.outcome === 'superseded') throw new Error('Newer activity changed this time. Check Assistant Review.')
     const latest = this.state.snapshot
+    settleTypes(change.undo, this.journal.snapshot)
     if (this.journal.sequence === change.command.sequence && latest && switchScope(latest, change.undo.restore) === change.undo.fingerprint) {
       const pending = this.journal.outbox.some(item => item.operation_id === requestId)
       this.offerUndo({ ...change.undo, quickType: pending ? undefined : change.quickType, quickLabel: pending ? `${change.label} · Pending sync` : change.label })
@@ -683,6 +698,7 @@ export class ActivityRepository {
     await this.exclusive(async () => {
       this.journal = this.readJournal()
       const opportunity = this.switchUndo
+      if (opportunity) settleTypes(opportunity, this.journal.snapshot)
       const snapshot = this.project()
       if (!opportunity || opportunity.operationId !== operationId || !snapshot || switchScope(snapshot, opportunity.restore) !== opportunity.fingerprint || snapshot.operation_outcomes?.[operationId]?.outcome === 'superseded') throw new ApiHttpError(409, 'The affected activity changed. Undo is no longer available.')
       const action = Math.max(this.now(), this.journal.lastAction + 1)
